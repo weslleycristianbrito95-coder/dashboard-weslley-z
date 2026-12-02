@@ -3,7 +3,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, time, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 import numpy as np
 import pandas as pd
@@ -84,7 +84,6 @@ DEFAULT_RSS_WEIGHTS: Dict[str, float] = {
     "XLF": 1.25,
 }
 
-DEX_GEX_TICKERS = ["QQQ", "^NDX", "^SPX", "SPY"]
 CONTRACT_MULTIPLIER = 100  # Padrão de contratos de opções listados
 
 RSI_PERIOD = 14
@@ -962,7 +961,7 @@ def compute_chain_exposures(
 # ----------------------------------------------------------------------------
 # GEX 0DTE (Yahoo Finance + Black-Scholes)
 # ----------------------------------------------------------------------------
-GEX_ASSETS: Dict[str, Dict[str, object]] = {
+DEFAULT_GEX_ASSETS: Dict[str, Dict[str, object]] = {
     "SPX": {"yf": "^SPX", "roots": {"SPXW"}},
     "SPY": {"yf": "SPY", "roots": {"SPY"}},
     "NDX": {"yf": "^NDX", "roots": {"NDXP"}},
@@ -978,12 +977,60 @@ GEX_HISTORY_FILE = Path(__file__).with_name("gex_0dte_historico.csv")
 GEX_HISTORY_COLS = ["Data_NY", "Bucket_NY", "Ativo", "Spot", "Call_GEX", "Put_GEX", "Net_GEX", "Contratos"]
 
 
+def _init_gex_state() -> None:
+    if "gex_assets_config" not in st.session_state:
+        st.session_state["gex_assets_config"] = {
+            k: {"yf": v["yf"], "roots": set(v["roots"])}
+            for k, v in DEFAULT_GEX_ASSETS.items()
+        }
+    if "gex_active_order" not in st.session_state:
+        st.session_state["gex_active_order"] = list(DEFAULT_GEX_ASSETS.keys())
+
+
+def _get_active_gex_assets() -> Dict[str, Dict[str, object]]:
+    _init_gex_state()
+    cfg: Dict[str, Dict[str, object]] = st.session_state["gex_assets_config"]
+    order: List[str] = st.session_state["gex_active_order"]
+    return {a: cfg[a] for a in order if a in cfg}
+
+
+def _parse_new_gex_asset(raw_input: str) -> Tuple[str, str, Optional[Set[str]]]:
+    """Converte entrada do usuário (ex.: 'IWM', '^RUT', 'IWM:IWM') em (label_ativo, yf_ticker, roots_ou_none)."""
+    cleaned = raw_input.strip().upper()
+    if not cleaned:
+        raise ValueError("Informe um ticker válido.")
+
+    custom_root: Optional[Set[str]] = None
+    if ":" in cleaned:
+        sym_part, root_part = cleaned.split(":", 1)
+        sym_part = sym_part.strip()
+        root_part = root_part.strip()
+        if root_part:
+            custom_root = {r.strip() for r in root_part.split(",") if r.strip()}
+    else:
+        sym_part = cleaned
+
+    if not sym_part:
+        raise ValueError("Ticker vazio.")
+
+    # Se o usuário digitou um label conhecido (ex.: US500, USTECH100), resolve para o ticker correspondente
+    reverse_labels = {v.upper(): k for k, v in LABELS.items()}
+    yf_ticker = reverse_labels.get(sym_part, sym_part)
+    ativo_key = yf_ticker.lstrip("^") if yf_ticker.startswith("^") else yf_ticker
+    if ativo_key in DEFAULT_GEX_ASSETS and yf_ticker != DEFAULT_GEX_ASSETS[ativo_key]["yf"]:
+        ativo_key = yf_ticker
+
+    return ativo_key, yf_ticker, custom_root
+
+
 def _empty_profile() -> pd.DataFrame:
     return pd.DataFrame(columns=["Strike", "Call_GEX", "Put_GEX", "Net_GEX"])
 
 
 def compute_gex_0dte(
     ativo: str,
+    yf_symbol: str,
+    roots: Optional[Set[str]],
     spot: float,
     calls: Optional[pd.DataFrame],
     puts: Optional[pd.DataFrame],
@@ -991,7 +1038,6 @@ def compute_gex_0dte(
     now_ny: pd.Timestamp,
 ) -> Dict[str, object]:
     """Call/Put/Net GEX das opções que vencem hoje, a partir da cadeia do Yahoo Finance."""
-    roots = GEX_ASSETS[ativo]["roots"]
     cols = ["contractSymbol", "strike", "volume", "openInterest", "impliedVolatility"]
     frames = []
     for tipo, df in (("C", calls), ("P", puts)):
@@ -1003,7 +1049,12 @@ def compute_gex_0dte(
 
     if not d.empty:
         sym = d["contractSymbol"].astype(str)
-        d = d[sym.str[:-15].isin(roots) & (sym.str[-15:-9] == today_occ)].copy()
+        exp_mask = sym.str[-15:-9] == today_occ
+        if roots:
+            d = d[exp_mask & sym.str[:-15].isin(roots)].copy()
+        else:
+            d = d[exp_mask].copy()
+
     for c in ("strike", "volume", "openInterest", "impliedVolatility"):
         d[c] = pd.to_numeric(d[c], errors="coerce")
     d = d.dropna(subset=["strike"])
@@ -1051,6 +1102,7 @@ def compute_gex_0dte(
 
     return {
         "Ativo": ativo,
+        "YF_Ticker": yf_symbol,
         "Spot": float(spot),
         "Call_GEX": call_gex,
         "Put_GEX": put_gex,
@@ -1086,9 +1138,15 @@ def _yf_spot(tk: "yf.Ticker") -> float:
     return float(hist["Close"].dropna().iloc[-1])
 
 
-def _fetch_gex_one(ativo: str, now_ny: pd.Timestamp, now_utc: datetime) -> Dict[str, object]:
+def _fetch_gex_one(
+    ativo: str, cfg: Dict[str, object], now_ny: pd.Timestamp, now_utc: datetime
+) -> Dict[str, object]:
     today_iso, today_occ = now_ny.strftime("%Y-%m-%d"), now_ny.strftime("%y%m%d")
-    tk = yf.Ticker(str(GEX_ASSETS[ativo]["yf"]))
+    yf_sym = str(cfg["yf"])
+    roots = cfg.get("roots")
+    roots_set: Optional[Set[str]] = set(roots) if isinstance(roots, (set, list, tuple)) and len(roots) > 0 else None
+
+    tk = yf.Ticker(yf_sym)
     spot = _yf_spot(tk)
     expirations = list(tk.options or ())
     chains_by_exp: Dict[str, Tuple[Optional[pd.DataFrame], Optional[pd.DataFrame]]] = {}
@@ -1100,7 +1158,7 @@ def _fetch_gex_one(ativo: str, now_ny: pd.Timestamp, now_utc: datetime) -> Dict[
             chains_by_exp[exp] = (None, None)
 
     calls_0dte, puts_0dte = chains_by_exp.get(today_iso, (None, None))
-    gex_row = compute_gex_0dte(ativo, spot, calls_0dte, puts_0dte, today_occ, now_ny)
+    gex_row = compute_gex_0dte(ativo, yf_sym, roots_set, spot, calls_0dte, puts_0dte, today_occ, now_ny)
     chain_exp_df = compute_chain_exposures(
         symbol=ativo,
         spot=spot,
@@ -1169,14 +1227,21 @@ def gex_history_today(ativo: str, today_occ: str) -> pd.DataFrame:
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def fetch_gex_0dte() -> Tuple[List[Dict[str, object]], Dict[str, str]]:
-    """Baixa os ativos do Yahoo em paralelo e grava o snapshot do dia."""
+def fetch_gex_0dte(assets_tuple: Tuple[Tuple[str, str, Tuple[str, ...]], ...]) -> Tuple[List[Dict[str, object]], Dict[str, str]]:
+    """Baixa os ativos configurados do Yahoo em paralelo e grava o snapshot do dia."""
     now_ny = pd.Timestamp.now(tz=TIMEZONE_NY)
     now_utc = datetime.now(timezone.utc)
+    active_map = {
+        ativo: {"yf": yf_sym, "roots": set(roots)}
+        for ativo, yf_sym, roots in assets_tuple
+    }
     rows: List[Dict[str, object]] = []
     errors: Dict[str, str] = {}
-    with ThreadPoolExecutor(max_workers=len(GEX_ASSETS)) as pool:
-        futures = {a: pool.submit(_fetch_gex_one, a, now_ny, now_utc) for a in GEX_ASSETS}
+    if not active_map:
+        return rows, errors
+
+    with ThreadPoolExecutor(max_workers=len(active_map)) as pool:
+        futures = {a: pool.submit(_fetch_gex_one, a, cfg, now_ny, now_utc) for a, cfg in active_map.items()}
         for ativo, fut in futures.items():
             try:
                 rows.append(fut.result())
@@ -1288,8 +1353,6 @@ def build_gex_profile_figure(ativo: str, row: Dict[str, object], window_pct: flo
     pad = (hi - lo) * 0.03
     lo, hi = lo - pad, hi + pad
 
-    # Gera grade completa de strikes inteiros/regulares na janela para preservar o espaçamento
-    # uniforme mesmo nos strikes sem volume (como no painel de referência)
     view = prof[(prof["Strike"] >= lo) & (prof["Strike"] <= hi)].copy()
     if len(view) >= 2:
         diffs = np.diff(np.sort(view["Strike"].unique()))
@@ -1317,7 +1380,6 @@ def build_gex_profile_figure(ativo: str, row: Dict[str, object], window_pct: flo
 
     fig = go.Figure()
 
-    # Barras verticais finas verdes (Call GEX > 0) e vermelhas (Put GEX < 0)
     fig.add_trace(
         go.Bar(
             x=strikes_labels,
@@ -1339,10 +1401,8 @@ def build_gex_profile_figure(ativo: str, row: Dict[str, object], window_pct: flo
         )
     )
 
-    # Linha horizontal branca nítida no nível 0
     fig.add_hline(y=0, line_width=1.4, line_color="#ffffff")
 
-    # Anotações com os valores exatos de Call Wall e Put Wall
     if call_wall is not None and call_wall_gex is not None:
         cw_lbl = _fmt_strike(call_wall)
         if cw_lbl in strikes_labels:
@@ -1385,7 +1445,6 @@ def build_gex_profile_figure(ativo: str, row: Dict[str, object], window_pct: flo
                 borderpad=4,
             )
 
-    # Passo dinâmico dos rótulos do eixo X para manter leitura limpa (ex: a cada 6 strikes)
     n_bars = len(strikes_labels)
     dtick_step = max(1, int(round(n_bars / 12)))
 
@@ -1461,16 +1520,18 @@ def build_gex_intraday_figure(ativo: str, hist: pd.DataFrame) -> go.Figure:
     return fig
 
 
-def render_dex_gex_chain_section(rows: List[Dict[str, object]], errors: Dict[str, str]) -> None:
+def render_dex_gex_chain_section(
+    active_assets: List[str], rows: List[Dict[str, object]], errors: Dict[str, str]
+) -> None:
     """Consolida e exibe DEX (ações e notional USD) e GEX (notional por 1% do spot)
-    para toda a cadeia de opções disponível em QQQ, ^NDX, ^SPX e SPY.
+    para toda a cadeia de opções disponível nos ativos configurados no GEX.
     """
     st.subheader("DEX & GEX · Cadeia Completa (BSM + Brent IV)")
     chain_frames: List[pd.DataFrame] = []
     summary_rows: List[Dict[str, object]] = []
 
     by_asset = {str(r["Ativo"]): r for r in rows}
-    for ativo in DEX_GEX_TICKERS:
+    for ativo in active_assets:
         r = by_asset.get(ativo)
         cdf = r.get("Chain_Exposures") if isinstance(r, dict) else None
         if cdf is not None and isinstance(cdf, pd.DataFrame) and not cdf.empty:
@@ -1552,24 +1613,41 @@ def render_dex_gex_chain_section(rows: List[Dict[str, object]], errors: Dict[str
 
 
 def render_gex_panel() -> None:
-    st.subheader("GEX 0DTE · SPX · SPY · NDX · QQQ")
+    active_map = _get_active_gex_assets()
+    active_names = list(active_map.keys())
+    header_assets = " · ".join(active_names) if active_names else "Nenhum ativo selecionado"
+    st.subheader(f"GEX 0DTE · {header_assets}")
+
+    if not active_names:
+        st.info("Nenhum ativo selecionado para o GEX. Use a barra lateral para adicionar ou restaurar ativos.")
+        return
+
+    assets_tuple = tuple(
+        (
+            ativo,
+            str(cfg["yf"]),
+            tuple(sorted(cfg["roots"])) if isinstance(cfg.get("roots"), (set, list, tuple)) else (),
+        )
+        for ativo, cfg in active_map.items()
+    )
+
     try:
-        rows, errors = fetch_gex_0dte()
+        rows, errors = fetch_gex_0dte(assets_tuple)
     except Exception:
         st.warning("Não foi possível obter os dados do Yahoo Finance agora.")
         return
 
     today_occ = datetime.now(TIMEZONE_NY).strftime("%y%m%d")
-    hist = {a: gex_history_today(a, today_occ) for a in GEX_ASSETS}
+    hist = {a: gex_history_today(a, today_occ) for a in active_names}
     by_asset = {str(r["Ativo"]): r for r in rows}
 
-    cols = st.columns(len(GEX_ASSETS))
-    for col, ativo in zip(cols, GEX_ASSETS):
+    cols = st.columns(len(active_names))
+    for col, ativo in zip(cols, active_names):
         h = hist[ativo]
         cum = float(h["Cum_Dia"].iloc[-1]) if not h.empty else None
         col.markdown(_gex_card(ativo, by_asset.get(ativo), errors.get(ativo), cum), unsafe_allow_html=True)
 
-    available = [a for a in GEX_ASSETS if a in by_asset and not by_asset[a]["Perfil"].empty]
+    available = [a for a in active_names if a in by_asset and not by_asset[a]["Perfil"].empty]
     if available:
         c_sel, c_win = st.columns([2, 1])
         with c_sel:
@@ -1600,7 +1678,7 @@ def render_gex_panel() -> None:
         with st.expander("Detalhe do GEX 0DTE (valores exatos)"):
             df_gex = pd.DataFrame(rows)[
                 [
-                    "Ativo", "Spot", "Call_GEX", "Put_GEX", "Net_GEX",
+                    "Ativo", "YF_Ticker", "Spot", "Call_GEX", "Put_GEX", "Net_GEX",
                     "Call_Wall", "Call_Wall_GEX", "Put_Wall", "Put_Wall_GEX",
                     "Contratos", "Data_NY",
                 ]
@@ -1620,7 +1698,7 @@ def render_gex_panel() -> None:
                 hide_index=True,
             )
 
-    render_dex_gex_chain_section(rows, errors)
+    render_dex_gex_chain_section(active_names, rows, errors)
 
     st.caption(
         "Fonte: cadeia de opções do Yahoo Finance (yfinance, com atraso). "
@@ -1852,6 +1930,7 @@ def render_dashboard(
 
 
 def main() -> None:
+    _init_gex_state()
     st.title("VIÉS MACRO 15M")
 
     with st.sidebar:
@@ -1864,6 +1943,55 @@ def main() -> None:
         show_gex = st.checkbox("Mostrar GEX 0DTE & DEX (Yahoo)", value=True)
         candles_chart = st.slider("Candles visíveis no gráfico", min_value=30, max_value=150, value=78)
         ncols = st.slider("Colunas de gráficos", min_value=2, max_value=4, value=3)
+
+        st.header("Ativos do GEX")
+        st.caption(f"Ativos: {', '.join(st.session_state['gex_active_order']) or 'nenhum'}")
+        new_gex_raw = st.text_input(
+            "Adicionar ticker (ex.: IWM, AAPL, ^RUT)",
+            value="",
+            placeholder="Ex.: IWM ou IWM:IWM",
+            key="gex_new_asset_input",
+        )
+        if stretch(st.button, "Adicionar ao GEX", key="btn_add_gex_asset"):
+            try:
+                ativo_key, yf_sym, custom_roots = _parse_new_gex_asset(new_gex_raw)
+                cfg_map = st.session_state["gex_assets_config"]
+                order_list = st.session_state["gex_active_order"]
+                if ativo_key not in cfg_map:
+                    cfg_map[ativo_key] = {"yf": yf_sym, "roots": custom_roots or set()}
+                elif custom_roots:
+                    cfg_map[ativo_key]["roots"] = custom_roots
+                if ativo_key not in order_list:
+                    order_list.append(ativo_key)
+                st.cache_data.clear()
+                st.rerun()
+            except ValueError as err:
+                st.warning(str(err))
+
+        to_remove = st.multiselect(
+            "Excluir ativos do GEX",
+            options=list(st.session_state["gex_active_order"]),
+            default=[],
+            key="gex_remove_multiselect",
+        )
+        col_del, col_rst = st.columns(2)
+        with col_del:
+            if stretch(st.button, "Excluir", key="btn_del_gex_asset"):
+                if to_remove:
+                    st.session_state["gex_active_order"] = [
+                        a for a in st.session_state["gex_active_order"] if a not in set(to_remove)
+                    ]
+                    st.cache_data.clear()
+                    st.rerun()
+        with col_rst:
+            if stretch(st.button, "Restaurar", key="btn_rst_gex_asset"):
+                st.session_state["gex_assets_config"] = {
+                    k: {"yf": v["yf"], "roots": set(v["roots"])}
+                    for k, v in DEFAULT_GEX_ASSETS.items()
+                }
+                st.session_state["gex_active_order"] = list(DEFAULT_GEX_ASSETS.keys())
+                st.cache_data.clear()
+                st.rerun()
 
         st.header("Pesos RSS_t (w_i)")
         weight_mode = st.radio(
