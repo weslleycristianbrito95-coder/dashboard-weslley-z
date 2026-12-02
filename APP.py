@@ -224,8 +224,7 @@ def calculate_unweighted_rss(detail_df: pd.DataFrame) -> Tuple[float, str, str]:
 def build_rss_contribution_figure(
     detail_df: pd.DataFrame, value_col: str = "Contrib. Pond."
 ) -> go.Figure:
-    """Gráfico horizontal com TODOS os ativos do RSS_t, ordenados por contribuição.
-    `value_col`: "Contrib. Pond." (ponderado) ou "Contrib. s/ Pond." (sem ponderação)."""
+    """Gráfico horizontal com TODOS os ativos do RSS_t, ordenados por contribuição."""
     ordered = detail_df.sort_values(value_col, ascending=True)
     n_assets = len(ordered)
     axis_title = (
@@ -295,9 +294,7 @@ def calculate_rth_anchored_vwap(
     closed_only: bool,
     is_inverted: bool,
 ) -> Tuple[float, object]:
-    """Calcula a VWAP ancorada no candle de 1 minuto de abertura da sessão RTH (09:30 ET)
-    apenas para ativos com volume confiável.
-    """
+    """Calcula a VWAP ancorada no candle de 1 minuto de abertura da sessão RTH (09:30 ET)."""
     if ticker not in VWAP_ELIGIBLE_TICKERS:
         return np.nan, np.nan
 
@@ -1018,6 +1015,7 @@ def compute_gex_0dte(
     call_gex = put_gex = 0.0
     profile = _empty_profile()
     call_wall = put_wall = None
+    call_wall_gex = put_wall_gex = None
     if not d.empty:
         close = now_ny.normalize() + pd.Timedelta(hours=16)
         secs = max((close - now_ny).total_seconds(), GEX_MIN_T_MINUTES * 60.0)
@@ -1043,15 +1041,27 @@ def compute_gex_0dte(
         })
         profile["Net_GEX"] = profile["Call_GEX"] + profile["Put_GEX"]
         if profile["Call_GEX"].max() > 0:
-            call_wall = float(profile.loc[profile["Call_GEX"].idxmax(), "Strike"])
+            idx_cw = profile["Call_GEX"].idxmax()
+            call_wall = float(profile.loc[idx_cw, "Strike"])
+            call_wall_gex = float(profile.loc[idx_cw, "Call_GEX"])
         if profile["Put_GEX"].min() < 0:
-            put_wall = float(profile.loc[profile["Put_GEX"].idxmin(), "Strike"])
+            idx_pw = profile["Put_GEX"].idxmin()
+            put_wall = float(profile.loc[idx_pw, "Strike"])
+            put_wall_gex = float(profile.loc[idx_pw, "Put_GEX"])
 
     return {
-        "Ativo": ativo, "Spot": float(spot),
-        "Call_GEX": call_gex, "Put_GEX": put_gex, "Net_GEX": call_gex + put_gex,
-        "Call_Wall": call_wall, "Put_Wall": put_wall,
-        "Contratos": int(len(d)), "Data_NY": today_occ, "Perfil": profile,
+        "Ativo": ativo,
+        "Spot": float(spot),
+        "Call_GEX": call_gex,
+        "Put_GEX": put_gex,
+        "Net_GEX": call_gex + put_gex,
+        "Call_Wall": call_wall,
+        "Call_Wall_GEX": call_wall_gex,
+        "Put_Wall": put_wall,
+        "Put_Wall_GEX": put_wall_gex,
+        "Contratos": int(len(d)),
+        "Data_NY": today_occ,
+        "Perfil": profile,
     }
 
 
@@ -1190,6 +1200,13 @@ def _fmt_gex(v: float) -> str:
     return f"{sign}${a:,.0f}"
 
 
+def _fmt_gex_exact(v: Optional[float]) -> str:
+    if v is None or not np.isfinite(v):
+        return "–"
+    sign = "-" if v < 0 else "+" if v > 0 else ""
+    return f"{sign}${abs(v):,.2f}"
+
+
 def _fmt_strike(v: Optional[float]) -> str:
     if v is None or not np.isfinite(v):
         return "–"
@@ -1228,6 +1245,11 @@ def _gex_card(
     else:
         cum_color, cum_txt = "#888888", "coletando…"
 
+    cw_strike = _fmt_strike(row.get("Call_Wall"))
+    cw_val = _fmt_gex_exact(row.get("Call_Wall_GEX"))
+    pw_strike = _fmt_strike(row.get("Put_Wall"))
+    pw_val = _fmt_gex_exact(row.get("Put_Wall_GEX"))
+
     return (
         head
         + f'<div class="vm-card-sub">Spot {float(row["Spot"]):,.2f} · {int(row["Contratos"])} contratos</div>'
@@ -1238,55 +1260,176 @@ def _gex_card(
         f'<div class="vm-legend"><span style="color:{UP}">▲ Call {_fmt_gex(call)}</span>'
         f'<span style="color:{DOWN}">▼ Put {_fmt_gex(put)}</span></div>'
         f'<div class="vm-legend" style="margin-top:6px;opacity:1">'
-        f'<span style="color:{UP}">Call Wall {_fmt_strike(row.get("Call_Wall"))}</span>'
-        f'<span style="color:{DOWN}">Put Wall {_fmt_strike(row.get("Put_Wall"))}</span></div>'
+        f'<span style="color:#00e600">Call Wall: {cw_strike}</span>'
+        f'<span style="color:#00e600">{cw_val}</span></div>'
+        f'<div class="vm-legend" style="margin-top:3px;opacity:1">'
+        f'<span style="color:#d9261c">Put Wall: {pw_strike}</span>'
+        f'<span style="color:#d9261c">{pw_val}</span></div>'
         f'<div class="vm-legend" style="margin-top:6px;opacity:1">'
         f'<span>Acumulado do dia</span><span style="color:{cum_color}">{cum_txt}</span></div></div>'
     )
 
 
 def build_gex_profile_figure(ativo: str, row: Dict[str, object], window_pct: float) -> go.Figure:
-    """GEX por strike (Call/Put) com marcações de Spot, Call Wall e Put Wall."""
-    prof: pd.DataFrame = row["Perfil"]
+    """Gráfico vertical de GEX por strike no estilo terminal (fundo preto, eixo X invertido
+    com strikes decrescentes, barras finas verdes/vermelhas e valores exatos de Call/Put Wall).
+    """
+    prof: pd.DataFrame = row["Perfil"].sort_values("Strike", ascending=False).copy()
     spot = float(row["Spot"])
-    call_wall, put_wall = row.get("Call_Wall"), row.get("Put_Wall")
+    call_wall = row.get("Call_Wall")
+    call_wall_gex = row.get("Call_Wall_GEX")
+    put_wall = row.get("Put_Wall")
+    put_wall_gex = row.get("Put_Wall_GEX")
 
     lo, hi = spot * (1 - window_pct / 100.0), spot * (1 + window_pct / 100.0)
     for wall in (call_wall, put_wall):
         if wall is not None:
             lo, hi = min(lo, wall), max(hi, wall)
-    pad = (hi - lo) * 0.02
+    pad = (hi - lo) * 0.03
     lo, hi = lo - pad, hi + pad
-    view = prof[(prof["Strike"] >= lo) & (prof["Strike"] <= hi)]
+
+    # Gera grade completa de strikes inteiros/regulares na janela para preservar o espaçamento
+    # uniforme mesmo nos strikes sem volume (como no painel de referência)
+    view = prof[(prof["Strike"] >= lo) & (prof["Strike"] <= hi)].copy()
+    if len(view) >= 2:
+        diffs = np.diff(np.sort(view["Strike"].unique()))
+        positive_diffs = diffs[diffs > 0]
+        step = float(np.min(positive_diffs)) if len(positive_diffs) > 0 else 1.0
+    else:
+        step = 1.0
+
+    start_k = np.ceil(hi / step) * step
+    end_k = np.floor(lo / step) * step
+    n_steps = int(round((start_k - end_k) / step)) + 1 if step > 0 else 0
+    if 2 <= n_steps <= 250:
+        grid_strikes = np.round(np.arange(start_k, end_k - step * 0.5, -step), 4)
+        grid_df = pd.DataFrame({"Strike": grid_strikes})
+        view = grid_df.merge(view, on="Strike", how="left").fillna(0.0)
+    else:
+        view = view.sort_values("Strike", ascending=False).reset_index(drop=True)
+
+    strikes_labels = [_fmt_strike(s) for s in view["Strike"]]
+    max_abs_y = max(
+        float(view["Call_GEX"].max()) if not view.empty else 0.0,
+        abs(float(view["Put_GEX"].min())) if not view.empty else 0.0,
+        1.0,
+    )
 
     fig = go.Figure()
-    fig.add_trace(go.Bar(
-        x=view["Strike"], y=view["Call_GEX"], name="Call GEX", marker_color=UP, opacity=0.85,
-        hovertemplate="Strike %{x:,.2f}<br>Call GEX %{y:,.0f}<extra></extra>"))
-    fig.add_trace(go.Bar(
-        x=view["Strike"], y=view["Put_GEX"], name="Put GEX", marker_color=DOWN, opacity=0.85,
-        hovertemplate="Strike %{x:,.2f}<br>Put GEX %{y:,.0f}<extra></extra>"))
 
-    fig.add_vline(x=spot, line_dash="dash", line_width=1.2, line_color="rgba(255,255,255,0.7)",
-                  annotation_text=f"Spot {_fmt_strike(spot)}", annotation_position="top")
-    if call_wall is not None:
-        fig.add_vline(x=call_wall, line_dash="dot", line_width=1.5, line_color=UP,
-                      annotation_text=f"Call Wall {_fmt_strike(call_wall)}", annotation_position="top right",
-                      annotation_font_color=UP)
-    if put_wall is not None:
-        fig.add_vline(x=put_wall, line_dash="dot", line_width=1.5, line_color=DOWN,
-                      annotation_text=f"Put Wall {_fmt_strike(put_wall)}", annotation_position="top left",
-                      annotation_font_color=DOWN)
+    # Barras verticais finas verdes (Call GEX > 0) e vermelhas (Put GEX < 0)
+    fig.add_trace(
+        go.Bar(
+            x=strikes_labels,
+            y=view["Call_GEX"],
+            name="Call GEX",
+            marker=dict(color="#00e600", line=dict(width=0)),
+            width=0.42,
+            hovertemplate="Strike: %{x}<br>Call GEX: $%{y:,.2f}<extra></extra>",
+        )
+    )
+    fig.add_trace(
+        go.Bar(
+            x=strikes_labels,
+            y=view["Put_GEX"],
+            name="Put GEX",
+            marker=dict(color="#d9261c", line=dict(width=0)),
+            width=0.42,
+            hovertemplate="Strike: %{x}<br>Put GEX: $%{y:,.2f}<extra></extra>",
+        )
+    )
+
+    # Linha horizontal branca nítida no nível 0
+    fig.add_hline(y=0, line_width=1.4, line_color="#ffffff")
+
+    # Anotações com os valores exatos de Call Wall e Put Wall
+    if call_wall is not None and call_wall_gex is not None:
+        cw_lbl = _fmt_strike(call_wall)
+        if cw_lbl in strikes_labels:
+            fig.add_annotation(
+                x=cw_lbl,
+                y=float(call_wall_gex),
+                text=f"<b>Call Wall: {cw_lbl}</b><br>{_fmt_gex_exact(call_wall_gex)}",
+                showarrow=True,
+                arrowhead=2,
+                arrowsize=0.9,
+                arrowwidth=1.2,
+                arrowcolor="#00e600",
+                ax=0,
+                ay=-34,
+                font=dict(color="#00e600", size=11, family="monospace"),
+                bgcolor="rgba(0,0,0,0.85)",
+                bordercolor="#00e600",
+                borderwidth=1,
+                borderpad=4,
+            )
+
+    if put_wall is not None and put_wall_gex is not None:
+        pw_lbl = _fmt_strike(put_wall)
+        if pw_lbl in strikes_labels:
+            fig.add_annotation(
+                x=pw_lbl,
+                y=float(put_wall_gex),
+                text=f"<b>Put Wall: {pw_lbl}</b><br>{_fmt_gex_exact(put_wall_gex)}",
+                showarrow=True,
+                arrowhead=2,
+                arrowsize=0.9,
+                arrowwidth=1.2,
+                arrowcolor="#d9261c",
+                ax=0,
+                ay=36,
+                font=dict(color="#ff4d4d", size=11, family="monospace"),
+                bgcolor="rgba(0,0,0,0.85)",
+                bordercolor="#d9261c",
+                borderwidth=1,
+                borderpad=4,
+            )
+
+    # Passo dinâmico dos rótulos do eixo X para manter leitura limpa (ex: a cada 6 strikes)
+    n_bars = len(strikes_labels)
+    dtick_step = max(1, int(round(n_bars / 12)))
+
+    cw_title = f"{_fmt_strike(call_wall)} ({_fmt_gex_exact(call_wall_gex)})" if call_wall is not None else "–"
+    pw_title = f"{_fmt_strike(put_wall)} ({_fmt_gex_exact(put_wall_gex)})" if put_wall is not None else "–"
 
     fig.update_layout(
-        height=380, template="plotly_dark", barmode="relative",
-        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(255,255,255,0.02)",
-        margin=dict(l=10, r=10, t=40, b=10), hovermode="x unified",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
-        font=dict(size=11), title=dict(text=f"{ativo} · GEX 0DTE por strike", font=dict(size=13)),
+        height=520,
+        template="plotly_dark",
+        barmode="overlay",
+        bargap=0.45,
+        paper_bgcolor="#000000",
+        plot_bgcolor="#000000",
+        margin=dict(l=16, r=16, t=58, b=64),
+        hovermode="x unified",
+        showlegend=False,
+        font=dict(size=12, color="#ffffff", family="monospace"),
+        title=dict(
+            text=(
+                f"<b>{ativo} · GEX 0DTE</b> | Spot: <b>{spot:,.2f}</b> | "
+                f"<span style='color:#00e600'>Call Wall: {cw_title}</span> | "
+                f"<span style='color:#ff4d4d'>Put Wall: {pw_title}</span>"
+            ),
+            font=dict(size=13, color="#ffffff"),
+            x=0.01,
+        ),
     )
-    fig.update_xaxes(range=[lo, hi], title_text="Strike", showgrid=False)
-    fig.update_yaxes(title_text="GEX por strike ($)", tickformat=".2s", gridcolor="rgba(255,255,255,0.06)")
+    fig.update_xaxes(
+        type="category",
+        categoryorder="array",
+        categoryarray=strikes_labels,
+        tickangle=-90,
+        dtick=dtick_step,
+        tickfont=dict(size=13, color="#ffffff", family="monospace"),
+        showgrid=False,
+        zeroline=False,
+        linecolor="rgba(255,255,255,0.25)",
+    )
+    fig.update_yaxes(
+        range=[-max_abs_y * 1.28, max_abs_y * 1.28],
+        showticklabels=False,
+        showgrid=False,
+        zeroline=False,
+    )
     return fig
 
 
@@ -1297,11 +1440,11 @@ def build_gex_intraday_figure(ativo: str, hist: pd.DataFrame) -> go.Figure:
     fig = make_subplots(specs=[[{"secondary_y": True}]])
     fig.add_trace(go.Bar(
         x=x, y=hist["Net_GEX"], name="Net GEX (snapshot do bloco)", marker_color=colors, opacity=0.75,
-        hovertemplate="%{x} ET<br>Net GEX %{y:,.0f}<extra></extra>"), secondary_y=False)
+        hovertemplate="%{x} ET<br>Net GEX %{y:,.2f}<extra></extra>"), secondary_y=False)
     fig.add_trace(go.Scatter(
         x=x, y=hist["Cum_Dia"], name="GEX acumulado do dia", mode="lines+markers",
         line=dict(color="#60a5fa", width=2.2), marker=dict(size=5),
-        hovertemplate="%{x} ET<br>Acumulado %{y:,.0f}<extra></extra>"), secondary_y=True)
+        hovertemplate="%{x} ET<br>Acumulado %{y:,.2f}<extra></extra>"), secondary_y=True)
     fig.update_layout(
         height=340, template="plotly_dark",
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(255,255,255,0.02)",
@@ -1363,8 +1506,8 @@ def render_dex_gex_chain_section(rows: List[Dict[str, object]], errors: Dict[str
             "OI Total": "{:,.0f}",
             "Volume Total": "{:,.0f}",
             "Net DEX (Ações)": "{:+,.0f}",
-            "Net DEX ($)": "${:+,.0f}",
-            "Net GEX 1% ($)": "${:+,.0f}",
+            "Net DEX ($)": "${:+,.2f}",
+            "Net GEX 1% ($)": "${:+,.2f}",
         }, na_rep="-"),
         hide_index=True,
     )
@@ -1396,8 +1539,8 @@ def render_dex_gex_chain_section(rows: List[Dict[str, object]], errors: Dict[str
                     "delta": "{:+.4f}",
                     "gamma": "{:.6f}",
                     "dex_shares": "{:+,.0f}",
-                    "dex_notional_usd": "${:+,.0f}",
-                    "gex_notional_usd": "${:+,.0f}",
+                    "dex_notional_usd": "${:+,.2f}",
+                    "gex_notional_usd": "${:+,.2f}",
                 }, na_rep="-"),
                 hide_index=True,
             )
@@ -1432,7 +1575,7 @@ def render_gex_panel() -> None:
         with c_sel:
             sel = st.radio("Ativo do gráfico", available, horizontal=True, key="gex_chart_asset")
         with c_win:
-            win = st.slider("Janela de strikes (± % do spot)", 1, 10, 3, key="gex_chart_window")
+            win = st.slider("Janela de strikes (± % do spot)", 1, 10, 5, key="gex_chart_window")
         stretch(
             st.plotly_chart,
             build_gex_profile_figure(sel, by_asset[sel], float(win)),
@@ -1454,19 +1597,25 @@ def render_gex_panel() -> None:
             )
 
     if rows:
-        with st.expander("Detalhe do GEX 0DTE"):
+        with st.expander("Detalhe do GEX 0DTE (valores exatos)"):
             df_gex = pd.DataFrame(rows)[
-                ["Ativo", "Spot", "Call_GEX", "Put_GEX", "Net_GEX", "Call_Wall", "Put_Wall", "Contratos", "Data_NY"]
+                [
+                    "Ativo", "Spot", "Call_GEX", "Put_GEX", "Net_GEX",
+                    "Call_Wall", "Call_Wall_GEX", "Put_Wall", "Put_Wall_GEX",
+                    "Contratos", "Data_NY",
+                ]
             ]
             stretch(
                 st.dataframe,
                 df_gex.style.format({
                     "Spot": "{:,.2f}",
-                    "Call_GEX": "{:,.0f}",
-                    "Put_GEX": "{:,.0f}",
-                    "Net_GEX": "{:,.0f}",
+                    "Call_GEX": "${:+,.2f}",
+                    "Put_GEX": "${:+,.2f}",
+                    "Net_GEX": "${:+,.2f}",
                     "Call_Wall": "{:,.2f}",
+                    "Call_Wall_GEX": "${:+,.2f}",
                     "Put_Wall": "{:,.2f}",
+                    "Put_Wall_GEX": "${:+,.2f}",
                 }, na_rep="-"),
                 hide_index=True,
             )
