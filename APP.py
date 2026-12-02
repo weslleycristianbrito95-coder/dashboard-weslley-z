@@ -52,14 +52,12 @@ TICKER_GROUPS: Dict[str, list] = {
 TICKERS = [t for group in TICKER_GROUPS.values() for t in group]
 GROUP_OF = {t: g for g, ts in TICKER_GROUPS.items() for t in ts}
 
-# Ativos com volume centralizado/confiável para VWAP intraday (exclui Forex, índices e vol)
 VWAP_ELIGIBLE_TICKERS = {
     "SPY", "QQQ", "SMH", "IGV", "XLK", "XLC", "XLY", "XLF", "KBE", "KRE", "KBWB",
     "HYG", "IEF", "SHY",
     "AAPL", "NVDA", "MSFT", "AMZN", "MU", "AMD", "TSLA",
 }
 
-# Ativos lidos de forma invertida (queda do ativo = viés de alta para risco)
 INVERTED_TICKERS = {"^VIX", "DX-Y.NYB", "IEF", "SHY"}
 LABELS = {
     "^GSPC": "US500",
@@ -72,7 +70,6 @@ LABELS = {
     "SHY": "SHY (inv)",
 }
 
-# Pesos padrão w_i para o Risk Sentiment Score (RSS_t); demais ativos recebem 1.0
 DEFAULT_RSS_WEIGHTS: Dict[str, float] = {
     "^GSPC": 1.50,
     "^NDX": 1.50,
@@ -84,7 +81,7 @@ DEFAULT_RSS_WEIGHTS: Dict[str, float] = {
     "XLF": 1.25,
 }
 
-CONTRACT_MULTIPLIER = 100  # Padrão de contratos de opções listados
+CONTRACT_MULTIPLIER = 100
 
 RSI_PERIOD = 14
 RSI_MA_PERIOD = 20
@@ -104,7 +101,6 @@ def label(ticker: str) -> str:
 
 
 def stretch(fn, *args, **kwargs):
-    """Compatível com versões novas (width='stretch') e antigas (use_container_width)."""
     try:
         return fn(*args, width="stretch", **kwargs)
     except TypeError:
@@ -112,7 +108,6 @@ def stretch(fn, *args, **kwargs):
 
 
 def _style_map(styler, func, subset):
-    """Compatível com pandas >= 2.1 (Styler.map) e antigos (Styler.applymap)."""
     fn = getattr(styler, "map", None) or styler.applymap
     return fn(func, subset=subset)
 
@@ -121,7 +116,6 @@ def _style_map(styler, func, subset):
 # Cálculos
 # ----------------------------------------------------------------------------
 def calculate_rsi_wilder(series: pd.Series, period: int = 14) -> pd.Series:
-    """RSI de Wilder. Mantém NaN no aquecimento; RSI=100 se não há perdas; 50 se não há movimento."""
     delta = series.diff()
     gain = delta.clip(lower=0)
     loss = -delta.clip(upper=0)
@@ -138,7 +132,6 @@ def calculate_rsi_wilder(series: pd.Series, period: int = 14) -> pd.Series:
 
 
 def zscore_last(series: pd.Series, window: int = Z_WINDOW) -> float:
-    """Z-score da última observação contra as `window` observações ANTERIORES (sem incluí-la)."""
     s = series.replace([np.inf, -np.inf], np.nan).dropna()
     if len(s) < window + 1:
         return np.nan
@@ -150,14 +143,12 @@ def zscore_last(series: pd.Series, window: int = Z_WINDOW) -> float:
 
 
 def log_range_return(high: pd.Series, low: pd.Series) -> pd.Series:
-    """Retorno logarítmico da amplitude: log(rng_t / rng_{t-1}), rng = High - Low."""
     rng = (high - low).where(lambda s: s > 0)
     with np.errstate(divide="ignore", invalid="ignore"):
         return np.log(rng / rng.shift(1))
 
 
 def _rss_regime(rss: float) -> Tuple[str, str]:
-    """Classifica o RSS em regime/cor (mesmos limiares para a versão ponderada e a sem ponderação)."""
     if not np.isfinite(rss):
         return "SEM DADOS", "#888888"
     if rss > 1.0:
@@ -174,9 +165,6 @@ def _rss_regime(rss: float) -> Tuple[str, str]:
 def calculate_risk_sentiment_score(
     contributions: List[Tuple[str, float, float, float]],
 ) -> Tuple[float, str, str, pd.DataFrame]:
-    """Calcula RSS_t = sum(w_i * (s_i * Z_i)) / sum(w_i).
-    Cada tupla em `contributions` é (ativo_label, z_raw, s_i, w_i).
-    """
     valid = [
         (asset, float(z_raw), float(s_i), float(w_i))
         for asset, z_raw, s_i, w_i in contributions
@@ -212,7 +200,6 @@ def calculate_risk_sentiment_score(
 
 
 def calculate_unweighted_rss(detail_df: pd.DataFrame) -> Tuple[float, str, str]:
-    """RSS sem ponderação: média simples de s_i * Z_i sobre os mesmos ativos do RSS ponderado."""
     if detail_df.empty:
         return np.nan, "SEM DADOS", "#888888"
     rss_eq = float(detail_df["s_i * Z_i"].mean())
@@ -223,7 +210,6 @@ def calculate_unweighted_rss(detail_df: pd.DataFrame) -> Tuple[float, str, str]:
 def build_rss_contribution_figure(
     detail_df: pd.DataFrame, value_col: str = "Contrib. Pond."
 ) -> go.Figure:
-    """Gráfico horizontal com TODOS os ativos do RSS_t, ordenados por contribuição."""
     ordered = detail_df.sort_values(value_col, ascending=True)
     n_assets = len(ordered)
     axis_title = (
@@ -293,7 +279,6 @@ def calculate_rth_anchored_vwap(
     closed_only: bool,
     is_inverted: bool,
 ) -> Tuple[float, object]:
-    """Calcula a VWAP ancorada no candle de 1 minuto de abertura da sessão RTH (09:30 ET)."""
     if ticker not in VWAP_ELIGIBLE_TICKERS:
         return np.nan, np.nan
 
@@ -503,7 +488,7 @@ def fetch_and_process_data(
 
 
 # ----------------------------------------------------------------------------
-# Painel de resumo (termômetro + RSS + cards de amplitude)
+# Painel de resumo
 # ----------------------------------------------------------------------------
 SUMMARY_CSS = """
 <style>
@@ -755,10 +740,9 @@ def build_group_figure(tickers, data_map, candles: int, ncols: int) -> go.Figure
 
 
 # ----------------------------------------------------------------------------
-# Black-Scholes-Merton: Delta, Gamma, DEX, GEX e Inversão de IV (Brent)
+# Black-Scholes-Merton: Delta, Gamma, Vanna, Charm, DEX, GEX e IV (Brent + Bisseção)
 # ----------------------------------------------------------------------------
 def time_to_expiry_years(expiry_str: str, now_utc: datetime) -> float:
-    """Calcula T em anos a partir da data de vencimento (YYYY-MM-DD) e instante atual."""
     expiry_dt = datetime.strptime(expiry_str, "%Y-%m-%d").replace(
         hour=21, minute=0, second=0, tzinfo=timezone.utc
     )
@@ -769,7 +753,6 @@ def time_to_expiry_years(expiry_str: str, now_utc: datetime) -> float:
 def bs_d1_d2(
     S: np.ndarray, K: np.ndarray, T: np.ndarray, r: float, q: float, sigma: np.ndarray
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Calcula d1 e d2 vetorizados do modelo Black-Scholes-Merton."""
     vol_sqrt_t = np.maximum(sigma * np.sqrt(np.maximum(T, 0.0)), 1e-12)
     d1 = (np.log(S / K) + (r - q + 0.5 * sigma**2) * T) / vol_sqrt_t
     d2 = d1 - sigma * np.sqrt(np.maximum(T, 0.0))
@@ -779,7 +762,6 @@ def bs_d1_d2(
 def bs_price_scalar(
     S: float, K: float, T: float, r: float, q: float, sigma: float, option_type: str
 ) -> float:
-    """Preço teórico Black-Scholes-Merton para inversão escalar de IV via Brent."""
     if T <= 0 or sigma <= 0:
         return max(S - K, 0.0) if option_type == "call" else max(K - S, 0.0)
     d1_val, d2_val = bs_d1_d2(
@@ -796,10 +778,34 @@ def bs_price_scalar(
     return float(K * np.exp(-r * T) * norm.cdf(-d2_f) - S * np.exp(-q * T) * norm.cdf(-d1_f))
 
 
+def _bs_price_vec(S: np.ndarray, K: np.ndarray, T: np.ndarray, r: float, q: float, sig: np.ndarray, is_call: np.ndarray) -> np.ndarray:
+    sq = np.sqrt(np.maximum(T, 1e-12))
+    d1, d2 = bs_d1_d2(S, K, T, r, q, sig)
+    disc_q = np.exp(-q * T)
+    disc_r = np.exp(-r * T)
+    call_px = S * disc_q * norm.cdf(d1) - K * disc_r * norm.cdf(d2)
+    put_px = K * disc_r * norm.cdf(-d2) - S * disc_q * norm.cdf(-d1)
+    return np.where(is_call, call_px, put_px)
+
+
+def _iv_from_price_vec(S: np.ndarray, K: np.ndarray, T: np.ndarray, r: float, q: float, px: np.ndarray, is_call: np.ndarray) -> np.ndarray:
+    """Bisseção vetorizada (inspirada no arquivo de referência) para recuperar IV quando o Yahoo devolve IV zerada."""
+    lo = np.full(len(K), 0.01, dtype=float)
+    hi = np.full(len(K), 3.0, dtype=float)
+    for _ in range(40):
+        mid = 0.5 * (lo + hi)
+        up = _bs_price_vec(S, K, T, r, q, mid, is_call) < px
+        lo = np.where(up, mid, lo)
+        hi = np.where(up, hi, mid)
+    low_px = _bs_price_vec(S, K, T, r, q, np.full(len(K), 0.01, dtype=float), is_call)
+    high_px = _bs_price_vec(S, K, T, r, q, np.full(len(K), 3.0, dtype=float), is_call)
+    ok = np.isfinite(px) & (px > low_px + 1e-6) & (px < high_px)
+    return np.where(ok, 0.5 * (lo + hi), np.nan)
+
+
 def solve_iv_from_mid(
     mid_price: float, S: float, K: float, T: float, r: float, q: float, option_type: str
 ) -> float:
-    """Recupera IV via método de Brent apenas quando o campo IV vem ausente/inválido."""
     if not np.isfinite(mid_price) or mid_price <= 0 or T <= 0 or S <= 0 or K <= 0:
         return np.nan
     intrinsic = (
@@ -825,23 +831,35 @@ def solve_iv_from_mid(
 
 def bs_greeks(
     S: np.ndarray, K: np.ndarray, T: np.ndarray, r: float, q: float, sigma: np.ndarray, option_type: np.ndarray
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Retorna Delta e Gamma vetorizados segundo Black-Scholes-Merton."""
-    d1, _ = bs_d1_d2(S, K, T, r, q, sigma)
-    disc_q = np.exp(-q * T)
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Retorna Delta, Gamma, Vanna e Charm vetorizados segundo Black-Scholes-Merton."""
+    safe_t = np.maximum(T, 1e-6)
+    sq = np.sqrt(safe_t)
+    d1, d2 = bs_d1_d2(S, K, safe_t, r, q, sigma)
+    disc_q = np.exp(-q * safe_t)
     pdf_d1 = norm.pdf(d1)
 
     call_delta = disc_q * norm.cdf(d1)
     put_delta = disc_q * (norm.cdf(d1) - 1.0)
     delta = np.where(option_type == "call", call_delta, put_delta)
 
-    safe_denom = np.maximum(S * sigma * np.sqrt(np.maximum(T, 0.0)), 1e-12)
+    safe_denom = np.maximum(S * sigma * sq, 1e-12)
     gamma = (disc_q * pdf_d1) / safe_denom
-    return delta, gamma
+
+    # Vanna (dDelta/dVol por 1 ponto de vol = 0.01) e Charm (dDelta/dt por dia)
+    vanna = -disc_q * pdf_d1 * (d2 / np.maximum(sigma, 1e-6)) * 0.01
+    charm = (
+        -disc_q
+        * (
+            pdf_d1 * (2.0 * (r - q) * safe_t - d2 * sigma * sq) / np.maximum(2.0 * safe_t * sigma * sq, 1e-12)
+            - q * np.where(option_type == "call", norm.cdf(d1), -norm.cdf(-d1))
+        )
+        / 365.0
+    )
+    return delta, gamma, vanna, charm
 
 
 def bs_gamma(spot: float, strike: np.ndarray, iv: np.ndarray, t: float, r: float, q: float) -> np.ndarray:
-    """Gamma de Black-Scholes-Merton (igual para call e put)."""
     sqrt_t = np.sqrt(t)
     d1 = (np.log(spot / strike) + (r - q + 0.5 * iv**2) * t) / (iv * sqrt_t)
     pdf = np.exp(-0.5 * d1**2) / np.sqrt(2.0 * np.pi)
@@ -857,9 +875,6 @@ def compute_chain_exposures(
     r: float = 0.045,
     q: float = 0.012,
 ) -> pd.DataFrame:
-    """Calcula Delta, Gamma, DEX (ações e notional USD) e GEX (notional por 1% do spot)
-    para toda a cadeia de opções disponível do ativo.
-    """
     rows = []
     for exp in expirations:
         T = time_to_expiry_years(exp, now_utc)
@@ -895,24 +910,38 @@ def compute_chain_exposures(
     iv = df["impliedVolatility"].copy()
     missing_iv_mask = iv.isna() | (iv <= 1e-4)
     if missing_iv_mask.any():
-        for idx in df[missing_iv_mask].index:
-            row = df.loc[idx]
-            iv.loc[idx] = solve_iv_from_mid(
-                float(row["mid_price"]),
-                float(row["spot"]),
-                float(row["strike"]),
-                float(row["T"]),
-                r,
-                q,
-                str(row["option_type"]),
-            )
+        sub_m = df[missing_iv_mask]
+        est_vec = _iv_from_price_vec(
+            S=sub_m["spot"].to_numpy(dtype=float),
+            K=sub_m["strike"].to_numpy(dtype=float),
+            T=sub_m["T"].to_numpy(dtype=float),
+            r=r,
+            q=q,
+            px=sub_m["mid_price"].to_numpy(dtype=float),
+            is_call=(sub_m["option_type"].to_numpy(dtype=str) == "call"),
+        )
+        iv.loc[missing_iv_mask] = est_vec
+
+        still_missing = iv.isna() | (iv <= 1e-4)
+        if still_missing.any():
+            for idx in df[still_missing].index:
+                row = df.loc[idx]
+                iv.loc[idx] = solve_iv_from_mid(
+                    float(row["mid_price"]),
+                    float(row["spot"]),
+                    float(row["strike"]),
+                    float(row["T"]),
+                    r,
+                    q,
+                    str(row["option_type"]),
+                )
 
     df["iv_used"] = iv
     df = df[df["iv_used"].notna() & (df["iv_used"] > 1e-4) & (df["iv_used"] <= 5.0)].copy()
     if df.empty:
         return pd.DataFrame()
 
-    delta, gamma = bs_greeks(
+    delta, gamma, vanna, charm = bs_greeks(
         S=df["spot"].to_numpy(dtype=float),
         K=df["strike"].to_numpy(dtype=float),
         T=df["T"].to_numpy(dtype=float),
@@ -924,14 +953,22 @@ def compute_chain_exposures(
 
     df["delta"] = delta
     df["gamma"] = gamma
+    df["vanna"] = vanna
+    df["charm"] = charm
 
-    # Convenção padrão de mercado: Put tem sinal negativo no GEX agregado
     sign_gex = np.where(df["option_type"] == "call", 1.0, -1.0)
     df["dex_shares"] = df["delta"] * df["openInterest"] * CONTRACT_MULTIPLIER
     df["dex_notional_usd"] = df["dex_shares"] * df["spot"]
     df["gex_notional_usd"] = (
         sign_gex * df["gamma"] * df["openInterest"] * CONTRACT_MULTIPLIER * (df["spot"] ** 2) * 0.01
     )
+    df["vex_notional_usd"] = (
+        sign_gex * df["vanna"] * df["openInterest"] * CONTRACT_MULTIPLIER * df["spot"]
+    )
+    df["charm_notional_usd"] = (
+        sign_gex * df["charm"] * df["openInterest"] * CONTRACT_MULTIPLIER * df["spot"]
+    )
+    df["prem_est_usd"] = df["volume"].fillna(0.0) * df["mid_price"].fillna(0.0) * CONTRACT_MULTIPLIER
 
     return df[
         [
@@ -951,11 +988,74 @@ def compute_chain_exposures(
             "iv_used",
             "delta",
             "gamma",
+            "vanna",
+            "charm",
             "dex_shares",
             "dex_notional_usd",
             "gex_notional_usd",
+            "vex_notional_usd",
+            "charm_notional_usd",
+            "prem_est_usd",
         ]
     ]
+
+
+def compute_chain_surface_metrics(cdf: pd.DataFrame, spot: float) -> Dict[str, object]:
+    """Extrai métricas de superfície e fluxo (inspiradas no arquivo de referência):
+    IV ATM, Skew 25Δ, Risk Reversal 25Δ, Put/Call OI, Put/Call Volume, Prêmio C/P e Term Structure.
+    """
+    if cdf is None or cdf.empty:
+        return {}
+
+    calls = cdf[cdf["option_type"] == "call"]
+    puts = cdf[cdf["option_type"] == "put"]
+
+    oi_c = float(calls["openInterest"].sum()) if not calls.empty else 0.0
+    oi_p = float(puts["openInterest"].sum()) if not puts.empty else 0.0
+    vol_c = float(calls["volume"].fillna(0).sum()) if not calls.empty else 0.0
+    vol_p = float(puts["volume"].fillna(0).sum()) if not puts.empty else 0.0
+    prem_c = float(calls["prem_est_usd"].fillna(0).sum()) if not calls.empty else 0.0
+    prem_p = float(puts["prem_est_usd"].fillna(0).sum()) if not puts.empty else 0.0
+
+    exps = sorted(cdf["expiry"].unique().tolist())
+    term_rows: List[Tuple[str, float]] = []
+    iv_atm = np.nan
+
+    for idx_e, exp_str in enumerate(exps):
+        sub_e = cdf[cdf["expiry"] == exp_str]
+        if sub_e.empty:
+            continue
+        nearest_k = sub_e.iloc[(sub_e["strike"] - spot).abs().argsort()[:1]]["strike"].iloc[0]
+        atm_iv = float(sub_e[sub_e["strike"] == nearest_k]["iv_used"].mean())
+        if np.isfinite(atm_iv):
+            term_rows.append((exp_str, atm_iv))
+            if idx_e == 0:
+                iv_atm = atm_iv
+
+    skew_25d = np.nan
+    rr_25d = np.nan
+    ref_exp = exps[1] if len(exps) > 1 else (exps[0] if exps else None)
+    if ref_exp:
+        sub_ref = cdf[cdf["expiry"] == ref_exp]
+        c_ref = sub_ref[sub_ref["option_type"] == "call"]
+        p_ref = sub_ref[sub_ref["option_type"] == "put"]
+        if not c_ref.empty and not p_ref.empty:
+            c25_iv = float(c_ref.iloc[(c_ref["delta"] - 0.25).abs().argsort()[:1]]["iv_used"].iloc[0])
+            p25_iv = float(p_ref.iloc[(p_ref["delta"] - (-0.25)).abs().argsort()[:1]]["iv_used"].iloc[0])
+            if np.isfinite(c25_iv) and np.isfinite(p25_iv):
+                skew_25d = p25_iv - c25_iv
+                rr_25d = c25_iv - p25_iv
+
+    return {
+        "iv_atm": iv_atm,
+        "skew_25d": skew_25d,
+        "rr_25d": rr_25d,
+        "pc_oi": (oi_p / oi_c) if oi_c > 0 else np.nan,
+        "pc_vol": (vol_p / vol_c) if vol_c > 0 else np.nan,
+        "prem_c": prem_c,
+        "prem_p": prem_p,
+        "term_structure": term_rows[:5],
+    }
 
 
 # ----------------------------------------------------------------------------
@@ -995,7 +1095,6 @@ def _get_active_gex_assets() -> Dict[str, Dict[str, object]]:
 
 
 def _parse_new_gex_asset(raw_input: str) -> Tuple[str, str, Optional[Set[str]]]:
-    """Converte entrada do usuário (ex.: 'IWM', '^RUT', 'IWM:IWM') em (label_ativo, yf_ticker, roots_ou_none)."""
     cleaned = raw_input.strip().upper()
     if not cleaned:
         raise ValueError("Informe um ticker válido.")
@@ -1013,7 +1112,6 @@ def _parse_new_gex_asset(raw_input: str) -> Tuple[str, str, Optional[Set[str]]]:
     if not sym_part:
         raise ValueError("Ticker vazio.")
 
-    # Se o usuário digitou um label conhecido (ex.: US500, USTECH100), resolve para o ticker correspondente
     reverse_labels = {v.upper(): k for k, v in LABELS.items()}
     yf_ticker = reverse_labels.get(sym_part, sym_part)
     ativo_key = yf_ticker.lstrip("^") if yf_ticker.startswith("^") else yf_ticker
@@ -1037,8 +1135,7 @@ def compute_gex_0dte(
     today_occ: str,
     now_ny: pd.Timestamp,
 ) -> Dict[str, object]:
-    """Call/Put/Net GEX das opções que vencem hoje, a partir da cadeia do Yahoo Finance."""
-    cols = ["contractSymbol", "strike", "volume", "openInterest", "impliedVolatility"]
+    cols = ["contractSymbol", "strike", "lastPrice", "volume", "openInterest", "impliedVolatility"]
     frames = []
     for tipo, df in (("C", calls), ("P", puts)):
         if df is not None and not df.empty:
@@ -1055,10 +1152,34 @@ def compute_gex_0dte(
         else:
             d = d[exp_mask].copy()
 
-    for c in ("strike", "volume", "openInterest", "impliedVolatility"):
+    for c in ("strike", "lastPrice", "volume", "openInterest", "impliedVolatility"):
         d[c] = pd.to_numeric(d[c], errors="coerce")
     d = d.dropna(subset=["strike"])
-    d[["volume", "openInterest", "impliedVolatility"]] = d[["volume", "openInterest", "impliedVolatility"]].fillna(0.0)
+    d[["lastPrice", "volume", "openInterest", "impliedVolatility"]] = d[["lastPrice", "volume", "openInterest", "impliedVolatility"]].fillna(0.0)
+
+    close = now_ny.normalize() + pd.Timedelta(hours=16)
+    secs = max((close - now_ny).total_seconds(), GEX_MIN_T_MINUTES * 60.0)
+    t_yr = secs / (365.0 * 24.0 * 3600.0)
+
+    if not d.empty:
+        miss_iv = d["impliedVolatility"] < GEX_MIN_IV
+        if miss_iv.any():
+            sub_m = d[miss_iv]
+            est_iv = _iv_from_price_vec(
+                S=np.full(len(sub_m), float(spot), dtype=float),
+                K=sub_m["strike"].to_numpy(dtype=float),
+                T=np.full(len(sub_m), float(t_yr), dtype=float),
+                r=GEX_RISK_FREE,
+                q=GEX_DIV_YIELD,
+                px=sub_m["lastPrice"].to_numpy(dtype=float),
+                is_call=(sub_m["tipo"].to_numpy(dtype=str) == "C"),
+            )
+            valid_est = np.isfinite(est_iv) & (est_iv >= GEX_MIN_IV) & (est_iv <= 3.0)
+            updated_iv = d["impliedVolatility"].to_numpy(dtype=float).copy()
+            idx_pos = np.flatnonzero(miss_iv.to_numpy())
+            updated_iv[idx_pos[valid_est]] = est_iv[valid_est]
+            d["impliedVolatility"] = updated_iv
+
     d = d[
         (d["strike"] > 0) & (d["volume"] > 0) & (d["openInterest"] > 0) & (d["impliedVolatility"] >= GEX_MIN_IV)
     ].copy()
@@ -1068,13 +1189,9 @@ def compute_gex_0dte(
     call_wall = put_wall = None
     call_wall_gex = put_wall_gex = None
     if not d.empty:
-        close = now_ny.normalize() + pd.Timedelta(hours=16)
-        secs = max((close - now_ny).total_seconds(), GEX_MIN_T_MINUTES * 60.0)
-        t = secs / (365.0 * 24.0 * 3600.0)
-
         gamma = bs_gamma(
             spot, d["strike"].to_numpy(float), d["impliedVolatility"].to_numpy(float),
-            t, GEX_RISK_FREE, GEX_DIV_YIELD,
+            t_yr, GEX_RISK_FREE, GEX_DIV_YIELD,
         )
         gex = gamma * d["openInterest"].to_numpy(float) * d["volume"].to_numpy(float) \
             * GEX_CONTRACT_MULTIPLIER * spot**2 * 0.01
@@ -1167,6 +1284,7 @@ def _fetch_gex_one(
         now_utc=now_utc,
     )
     gex_row["Chain_Exposures"] = chain_exp_df
+    gex_row["Surface_Metrics"] = compute_chain_surface_metrics(chain_exp_df, spot)
     return gex_row
 
 
@@ -1184,7 +1302,6 @@ def _gex_history_store() -> Dict[str, object]:
 
 
 def record_gex_snapshot(rows: List[Dict[str, object]], now_ny: pd.Timestamp) -> None:
-    """Guarda o Net GEX atual de cada ativo no bloco de GEX_HISTORY_BUCKET_MIN minutos corrente."""
     if not _is_ny_rth_open(now_ny):
         return
     today = now_ny.strftime("%y%m%d")
@@ -1216,7 +1333,6 @@ def record_gex_snapshot(rows: List[Dict[str, object]], now_ny: pd.Timestamp) -> 
 
 
 def gex_history_today(ativo: str, today_occ: str) -> pd.DataFrame:
-    """Snapshots do dia para o ativo, com Cum_Dia = soma corrida do Net GEX ao longo dos blocos."""
     store = _gex_history_store()
     with store["lock"]:
         df = store["df"]
@@ -1228,7 +1344,6 @@ def gex_history_today(ativo: str, today_occ: str) -> pd.DataFrame:
 
 @st.cache_data(ttl=60, show_spinner=False)
 def fetch_gex_0dte(assets_tuple: Tuple[Tuple[str, str, Tuple[str, ...]], ...]) -> Tuple[List[Dict[str, object]], Dict[str, str]]:
-    """Baixa os ativos configurados do Yahoo em paralelo e grava o snapshot do dia."""
     now_ny = pd.Timestamp.now(tz=TIMEZONE_NY)
     now_utc = datetime.now(timezone.utc)
     active_map = {
@@ -1336,9 +1451,6 @@ def _gex_card(
 
 
 def build_gex_profile_figure(ativo: str, row: Dict[str, object], window_pct: float) -> go.Figure:
-    """Gráfico vertical de GEX por strike no estilo terminal (fundo preto, eixo X invertido
-    com strikes decrescentes, barras finas verdes/vermelhas e valores exatos de Call/Put Wall).
-    """
     prof: pd.DataFrame = row["Perfil"].sort_values("Strike", ascending=False).copy()
     spot = float(row["Spot"])
     call_wall = row.get("Call_Wall")
@@ -1493,7 +1605,6 @@ def build_gex_profile_figure(ativo: str, row: Dict[str, object], window_pct: flo
 
 
 def build_gex_intraday_figure(ativo: str, hist: pd.DataFrame) -> go.Figure:
-    """Net GEX por bloco de tempo (barras) e GEX acumulado do dia (linha, eixo da direita)."""
     x = hist["Bucket_NY"].astype(str)
     colors = [UP if v >= 0 else DOWN for v in hist["Net_GEX"]]
     fig = make_subplots(specs=[[{"secondary_y": True}]])
@@ -1523,17 +1634,16 @@ def build_gex_intraday_figure(ativo: str, hist: pd.DataFrame) -> go.Figure:
 def render_dex_gex_chain_section(
     active_assets: List[str], rows: List[Dict[str, object]], errors: Dict[str, str]
 ) -> None:
-    """Consolida e exibe DEX (ações e notional USD) e GEX (notional por 1% do spot)
-    para toda a cadeia de opções disponível nos ativos configurados no GEX.
-    """
-    st.subheader("DEX & GEX · Cadeia Completa (BSM + Brent IV)")
+    st.subheader("DEX, GEX, Vanna, Charm & Superfície · Cadeia Completa (BSM + IV)")
     chain_frames: List[pd.DataFrame] = []
     summary_rows: List[Dict[str, object]] = []
+    surface_rows: List[Dict[str, object]] = []
 
     by_asset = {str(r["Ativo"]): r for r in rows}
     for ativo in active_assets:
         r = by_asset.get(ativo)
         cdf = r.get("Chain_Exposures") if isinstance(r, dict) else None
+        smet = r.get("Surface_Metrics") if isinstance(r, dict) else {}
         if cdf is not None and isinstance(cdf, pd.DataFrame) and not cdf.empty:
             chain_frames.append(cdf)
             summary_rows.append({
@@ -1545,6 +1655,20 @@ def render_dex_gex_chain_section(
                 "Net DEX (Ações)": float(cdf["dex_shares"].sum()),
                 "Net DEX ($)": float(cdf["dex_notional_usd"].sum()),
                 "Net GEX 1% ($)": float(cdf["gex_notional_usd"].sum()),
+                "Net Vanna ($)": float(cdf["vex_notional_usd"].sum()),
+                "Net Charm ($)": float(cdf["charm_notional_usd"].sum()),
+            })
+            term_txt = " | ".join(f"{e[5:]}: {iv:.1%}" for e, iv in (smet.get("term_structure") or [])) or "-"
+            surface_rows.append({
+                "Ativo": ativo,
+                "IV ATM": smet.get("iv_atm", np.nan),
+                "Skew 25Δ (P-C)": smet.get("skew_25d", np.nan),
+                "RR 25Δ (C-P)": smet.get("rr_25d", np.nan),
+                "P/C OI": smet.get("pc_oi", np.nan),
+                "P/C Vol": smet.get("pc_vol", np.nan),
+                "Prêmio Calls ($)": smet.get("prem_c", np.nan),
+                "Prêmio Puts ($)": smet.get("prem_p", np.nan),
+                "Termo (IV ATM)": term_txt,
             })
         else:
             summary_rows.append({
@@ -1556,6 +1680,8 @@ def render_dex_gex_chain_section(
                 "Net DEX (Ações)": np.nan,
                 "Net DEX ($)": np.nan,
                 "Net GEX 1% ($)": np.nan,
+                "Net Vanna ($)": np.nan,
+                "Net Charm ($)": np.nan,
             })
 
     df_sum = pd.DataFrame(summary_rows)
@@ -1569,13 +1695,32 @@ def render_dex_gex_chain_section(
             "Net DEX (Ações)": "{:+,.0f}",
             "Net DEX ($)": "${:+,.2f}",
             "Net GEX 1% ($)": "${:+,.2f}",
+            "Net Vanna ($)": "${:+,.2f}",
+            "Net Charm ($)": "${:+,.2f}",
         }, na_rep="-"),
         hide_index=True,
     )
 
+    if surface_rows:
+        with st.expander("Volatilidade, Skew 25Δ, Fluxo P/C e Estrutura a Termo"):
+            df_surf = pd.DataFrame(surface_rows)
+            stretch(
+                st.dataframe,
+                df_surf.style.format({
+                    "IV ATM": "{:.2%}",
+                    "Skew 25Δ (P-C)": "{:+.2%}",
+                    "RR 25Δ (C-P)": "{:+.2%}",
+                    "P/C OI": "{:.2f}",
+                    "P/C Vol": "{:.2f}",
+                    "Prêmio Calls ($)": "${:,.0f}",
+                    "Prêmio Puts ($)": "${:,.0f}",
+                }, na_rep="-"),
+                hide_index=True,
+            )
+
     if chain_frames:
         all_chains = pd.concat(chain_frames, ignore_index=True)
-        with st.expander("Detalhe da cadeia (Delta, Gamma, DEX e GEX por contrato)"):
+        with st.expander("Detalhe da cadeia (Delta, Gamma, Vanna, Charm, DEX e GEX por contrato)"):
             sel_chain_asset = st.selectbox(
                 "Filtrar ativo",
                 options=["TODOS"] + sorted(all_chains["ticker"].unique().tolist()),
@@ -1599,9 +1744,14 @@ def render_dex_gex_chain_section(
                     "iv_used": "{:.2%}",
                     "delta": "{:+.4f}",
                     "gamma": "{:.6f}",
+                    "vanna": "{:+.6f}",
+                    "charm": "{:+.6f}",
                     "dex_shares": "{:+,.0f}",
                     "dex_notional_usd": "${:+,.2f}",
                     "gex_notional_usd": "${:+,.2f}",
+                    "vex_notional_usd": "${:+,.2f}",
+                    "charm_notional_usd": "${:+,.2f}",
+                    "prem_est_usd": "${:,.0f}",
                 }, na_rep="-"),
                 hide_index=True,
             )
@@ -1702,12 +1852,10 @@ def render_gex_panel() -> None:
 
     st.caption(
         "Fonte: cadeia de opções do Yahoo Finance (yfinance, com atraso). "
-        "No GEX 0DTE, gamma é calculado por Black-Scholes com a IV do Yahoo "
-        f"(r = {GEX_RISK_FREE:.0%}, q = {GEX_DIV_YIELD:.0%}, tempo mínimo até o fechamento de {GEX_MIN_T_MINUTES} min; "
-        f"IV < {GEX_MIN_IV:.0%} é ignorada), GEX = gamma × OI × volume × 100 × spot² × 0,01. "
-        "Na cadeia completa (DEX & GEX), a IV ausente/inválida é recuperada via Brent a partir do mid_price "
-        "(bid/ask ou lastPrice), com DEX em ações = delta × OI × 100, DEX ($) = dex_shares × spot e "
-        "GEX 1% ($) = sinal × gamma × OI × 100 × spot² × 0,01 (calls positivas e puts negativas)."
+        "Quando a IV do Yahoo vem ausente/zerada, é estimada por bisseção BSM / Brent a partir do preço. "
+        f"No GEX 0DTE (r = {GEX_RISK_FREE:.0%}, q = {GEX_DIV_YIELD:.0%}, tempo mínimo de {GEX_MIN_T_MINUTES} min; "
+        "IV < 1% ignorada), GEX = gamma × OI × volume × 100 × spot² × 0,01. "
+        "Na cadeia completa, são exibidos DEX, GEX 1%, Vanna, Charm, Skew 25Δ, P/C OI/Volume e estrutura a termo."
     )
 
 
