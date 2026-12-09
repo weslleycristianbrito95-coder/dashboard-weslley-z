@@ -1,7 +1,7 @@
-streamlit>=1.38.0
-yfinance>=0.2.50
-pandas>=2.1.0
-numpy>=1.26.0
-scipy>=1.11.0
-plotly>=5.20.0
-pytz>=2024.1
+streamlit>=1.35
+streamlit-autorefresh>=1.0.1
+yfinance>=0.2.40
+pandas>=2.1
+numpy>=1.26
+scipy>=1.11
+plotly>=5.20
