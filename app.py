@@ -232,19 +232,24 @@ def main() -> None:
         "(até a coluna V: calls A:K, Strike em L, puts M:V) ou envie o arquivo CSV/XLSX.")
 
     rows = None
-    tab_paste, tab_upload = st.tabs(["Colar dados", "Enviar arquivo"])
-    with tab_paste:
-        text = st.text_area("Cole aqui (Ctrl+V) os dados copiados da fonte/planilha",
-                            height=160, key="paste")
-        if text.strip():
-            rows = parse_text(text)
-    with tab_upload:
-        up = st.file_uploader("Arquivo CSV ou XLSX no formato da planilha",
-                              type=["csv", "xlsx", "xls", "txt"])
+    # Formulário: colar/enviar NÃO dispara rerun a cada tecla (evita o erro
+    # "removeChild" do frontend do Streamlit ao trocar o layout da página).
+    with st.form("importar_dados"):
+        tab_paste, tab_upload = st.tabs(["Colar dados", "Enviar arquivo"])
+        with tab_paste:
+            text = st.text_area("Cole aqui (Ctrl+V) os dados copiados da fonte/planilha",
+                                height=160, key="paste")
+        with tab_upload:
+            up = st.file_uploader("Arquivo CSV ou XLSX no formato da planilha",
+                                  type=["csv", "xlsx", "xls", "txt"], key="upload")
+        enviado = st.form_submit_button("Calcular GEX / DEX / Vanna")
+    if enviado:
         if up is not None:
             rows = parse_upload(up.name, up.getvalue())
+        elif text.strip():
+            rows = parse_text(text)
 
-    if st.button("Usar dados de exemplo"):
+    if st.button("Usar dados de exemplo", key="exemplo"):
         example = Path(__file__).with_name("dados_exemplo.csv")
         rows = parse_text(example.read_text(encoding="utf-8"))
         st.session_state["rows"] = rows
@@ -263,13 +268,13 @@ def main() -> None:
         return
 
     spot = st.number_input("Spot do QQQ (B2 da planilha)", min_value=0.0,
-                           value=float(spot) if np.isfinite(spot) else 0.0, step=0.01)
+                           value=float(spot) if np.isfinite(spot) else 0.0, step=0.01, key="spot")
     if spot <= 0:
         st.warning("Informe o spot do QQQ para calcular GEX/DEX/Vanna.")
         return
 
     with st.expander(f"Prévia dos dados importados ({len(df)} strikes)", expanded=False):
-        st.dataframe(df.head(20), hide_index=True, width="stretch")
+        st.dataframe(df.head(20), hide_index=True, use_container_width=True)
 
     res = compute(df, spot)
     s = summary(res, spot)
@@ -282,11 +287,11 @@ def main() -> None:
 
     st.plotly_chart(bar_chart(res, "gex", "GEX — Gamma por strike", spot,
                               s["call_wall"], s["put_wall"]),
-                    width="stretch", config={"displayModeBar": False})
+                    use_container_width=True, config={"displayModeBar": False}, key="chart_gex")
     st.plotly_chart(bar_chart(res, "dex", "DEX — Delta por strike", spot),
-                    width="stretch", config={"displayModeBar": False})
+                    use_container_width=True, config={"displayModeBar": False}, key="chart_dex")
     st.plotly_chart(bar_chart(res, "vex_chart", "VANNA (VEX) — por strike", spot),
-                    width="stretch", config={"displayModeBar": False})
+                    use_container_width=True, config={"displayModeBar": False}, key="chart_vex")
 
     st.download_button(
         "Baixar resultados por strike (CSV)",
