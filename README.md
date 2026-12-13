@@ -1,40 +1,58 @@
-# Options Sentiment — SPY + QQQ (referência: SPY)
+# QQQ — GEX · DEX · Vanna (Streamlit)
 
-## Instalação
+App que replica os cálculos da planilha **grafico QQQ**: você importa a cadeia
+de opções do mesmo jeito que cola na planilha (até a coluna V) e ele devolve
+somente os gráficos de **GEX**, **DEX** e **Vanna (VEX)** por strike, com
+cartões de spot, Call Wall, Put Wall, Net DEX e Net VEX.
 
-Requer Python 3.10+. Testado com Streamlit 1.68, pandas 3.0 e yfinance 1.8 (dados do Yahoo simulados; **não** testado contra o Yahoo real).
+## Formato dos dados (igual à planilha)
+
+Cole o texto (Ctrl+V) ou envie CSV/XLSX com esta estrutura:
+
+| Linha | Conteúdo |
+|---|---|
+| 1 | Nome do ativo / Last (opcional) |
+| 2 | Data e **spot do QQQ na coluna B** (opcional; dá para ajustar no app) |
+| 3 | Cabeçalhos: `Expiration Date`, calls (Last Sale, Net, Bid, Ask, Volume, IV, Delta, Gamma, Open Interest), `Strike`, puts (Last Sale, Net, Bid, Ask, Volume, IV, Delta, Gamma, Open Interest) |
+| 4+ | Um strike por linha: calls nas colunas A:K, **Strike na coluna L**, puts em M:V |
+
+Aceita separador tab (colar do Excel/planilha), `;` ou `,`, e decimal com
+vírgula ou ponto. Também aceita colar só o cabeçalho + dados, ou só os dados.
+O arquivo `dados_exemplo.csv` tem uma amostra real para testar (botão
+**Usar dados de exemplo** no app).
+
+## Cálculos (réplica das fórmulas da planilha)
+
+- `GEX = Gamma_call·OI_call·Volume_call·100·spot²·0,01 − Gamma_put·OI_put·Volume_put·100·spot²·0,01`
+- `DEX = Delta_call·OI_call·Volume_call·100 + Delta_put·OI_put·Volume_put·100`
+- `Vanna = −pdf(d1)·(d1 − IV)/IV · OI`, com `d1` obtido invertendo o delta
+  (`NORM.S.INV`); `VEX = Vanna_call − Vanna_put`, excluindo do gráfico os
+  strikes com IV = 0, como na planilha.
+
+## Rodar local
 
 ```bash
-python -m venv .venv
-# Windows:
-.venv\Scripts\activate
-# macOS/Linux:
-source .venv/bin/activate
-
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-## Como usar
+## Subir no GitHub
 
-1. Abra o dashboard no navegador.
-2. Na barra lateral, escolha quantos vencimentos consultar.
-3. Clique em **Coletar agora** para a primeira coleta.
-4. **Deixe uma aba do navegador aberta**: a atualização automática (5 min) é disparada pelo navegador (`streamlit-autorefresh`), não por um agendador no servidor. Sem aba aberta, nada é coletado.
-5. Por padrão a coleta automática só ocorre seg–sex 09:30–16:00 (NY). Feriados da bolsa não são tratados.
-6. O banco `market_data.sqlite` é criado na mesma pasta. Cada coleta grava a cadeia bruta (`option_snapshots`) e um resumo (`snapshot_summary`); o painel lê o resumo, então continua rápido com histórico grande. Bancos criados pela versão anterior são migrados automaticamente (resumo gerado a partir do bruto).
+1. Crie um repositório novo no GitHub (ex.: `grafico-qqq-streamlit`), sem README inicial.
+2. Nesta pasta, rode (troque `SEU_USUARIO`):
 
-## Dados e limitações importantes
+```bash
+git remote add origin https://github.com/SEU_USUARIO/grafico-qqq-streamlit.git
+git branch -M main
+git push -u origin main
+```
 
-- SPY e QQQ: cadeias via `yfinance`. Referência de retornos: SPY (Yahoo), diário ajustado por dividendos e intradiário de 5 min só da sessão regular (sem sessão noturna).
-- Os dados de referência ficam nas tabelas `ref_daily` e `ref_intraday`. Tabelas `es_*` de versões anteriores não são lidas, para não misturar ES com SPY.
-- Yahoo pode atrasar, limitar consultas ou retornar campos incompletos.
-- O histórico começa quando o dashboard passa a coletar; não há reconstrução retroativa.
-- Volume e open interest não identificam agressor nem abertura/fechamento. O delta × volume não é fluxo direcional observado.
-- Greeks: Black–Scholes europeu, **sem dividendos**, com T medido a partir do horário da coleta. Contratos com IV fora de [0,5%; 500%] ficam sem Greeks (o Yahoo usa ~0,00001 como "sem IV").
-- GEX é proxy baseado em OI e gamma (calls − puts), sem inferir o lado líquido de dealers.
-- A correlação PCR → retorno do SPY no pregão seguinte só aparece com ≥ 20 sessões alinhadas. Usa o último snapshot do dia (por padrão, a partir das 15:00 NY). Como as opções são do próprio SPY, o PCR e o retorno medem o mesmo ativo.
+(Se a pasta ainda não for um repositório: `git init && git add . && git commit -m "App QQQ GEX DEX Vanna"` antes.)
 
-## Recomendação operacional
+## Publicar no Streamlit Community Cloud
 
-Para produção, use fonte licenciada com negócios e NBBO e um coletor em processo separado (cron/serviço), em vez de depender de uma aba aberta.
+1. Acesse https://share.streamlit.io e entre com sua conta do GitHub.
+2. **Create app → Deploy a public app from GitHub**.
+3. Repository: `SEU_USUARIO/grafico-qqq-streamlit` · Branch: `main` · Main file path: `app.py`.
+4. Clique em **Deploy**. O `requirements.txt` é instalado automaticamente.
+5. Depois, cada `git push` atualiza o app publicado sozinho.
