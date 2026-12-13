@@ -1,5 +1,6 @@
-streamlit==1.40.2
+streamlit
 pandas
 numpy
 plotly
 openpyxl
+xlrd
