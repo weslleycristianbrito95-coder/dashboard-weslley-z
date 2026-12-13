@@ -1,4 +1,4 @@
-"""QQQ GEX / DEX / Vanna — réplica dos cálculos da planilha "grafico QQQ".
+"""QQQ GEX / DEX / Vanna — réplica dos cálculos da planilha "grafico QQQ" (versão corrigida).
 
 Importação igual à planilha: cole (ou envie CSV/XLSX) os dados da cadeia de
 opções no mesmo formato que preenche até a coluna V da Página1:
@@ -7,7 +7,7 @@ opções no mesmo formato que preenche até a coluna V da Página1:
   linha 3: cabeçalhos (Expiration Date ... Strike ... Open Interest)
   linha 4+: um strike por linha, calls em A:K, Strike em L, puts em M:V
 
-Cálculos replicados das fórmulas da planilha (colunas W:AK):
+Cálculos (colunas W:AK da planilha):
   GEX call = Gamma_call * OI_call * Volume_call * 100 * spot^2 * 0,01
   GEX put  = Gamma_put  * OI_put  * Volume_put  * 100 * spot^2 * 0,01
   GEX      = GEX call - GEX put
@@ -18,6 +18,15 @@ Cálculos replicados das fórmulas da planilha (colunas W:AK):
   Vanna call = -pdf(d1c) * (d1c - IV_call) / IV_call * OI_call
   Vanna put  = -pdf(d1p) * (d1p - IV_put)  / IV_put  * OI_put
   VEX = Vanna call - Vanna put   (gráfico exclui strikes com IV = 0, como na planilha)
+
+Correções desta versão (ver resumo no chat):
+  1. parse_number: "41.919.749" e "1,234,567" agora são lidos (antes viravam NaN).
+  2. IV em percentual (ex.: 25,3) é convertida para decimal (0,253).
+  3. Strikes ordenados antes de qualquer cálculo.
+  4. Call/Put Wall: removido o deslocamento de +1 linha (erro de INDEX L5 x Y4).
+  5. Net DEX / Net VEX usam todos os strikes (antes truncava em 196 linhas).
+  6. Spot: o campo não ficava preso ao valor do primeiro arquivo carregado.
+  7. Arquivo de exemplo ausente não derruba mais o app.
 """
 from __future__ import annotations
 
@@ -46,7 +55,11 @@ EXPECTED_HEADERS = {11: "Strike", 10: "Open Interest", 21: "Open Interest"}
 
 
 def parse_number(value) -> float:
-    """Aceita 635.73, 635,73, 1.234,56, 41.919.749, %, espaços e vazio."""
+    """Aceita 635.73, 635,73, 1.234,56, 1,234.56, 41.919.749, 1,234,567, %, espaços e vazio.
+
+    Ambiguidade inevitável: "1,234" (uma vírgula, 3 dígitos) é lido como 1.234
+    (decimal), não como mil duzentos e trinta e quatro.
+    """
     if value is None:
         return np.nan
     if isinstance(value, (int, float, np.integer, np.floating)):
@@ -61,7 +74,12 @@ def parse_number(value) -> float:
         else:
             s = s.replace(",", "")
     elif "," in s:
-        s = s.replace(",", ".")
+        if s.count(",") > 1:          # 1,234,567 -> milhar
+            s = s.replace(",", "")
+        else:
+            s = s.replace(",", ".")
+    elif s.count(".") > 1:            # 41.919.749 -> milhar
+        s = s.replace(".", "")
     try:
         return float(s)
     except ValueError:
@@ -119,6 +137,8 @@ def extract(rows: list) -> tuple:
                 if m:
                     spot = parse_number(m.group(1))
                     break
+            if np.isfinite(spot):
+                break
 
     data_rows = rows[header_idx + 1:] if header_idx is not None else rows
     records = []
@@ -141,6 +161,14 @@ def extract(rows: list) -> tuple:
             "formato da planilha (calls A:K, Strike na coluna L, puts M:V)."
         )
     df = pd.DataFrame(records).fillna(0.0)
+
+    # IV em percentual (ex.: 25,3) -> decimal (0,253). Heurística: IV > 150% em
+    # decimal é praticamente inexistente para QQQ, então max > 1,5 indica %.
+    if max(df["call_iv"].max(), df["put_iv"].max()) > 1.5:
+        df["call_iv"] = df["call_iv"] / 100.0
+        df["put_iv"] = df["put_iv"] / 100.0
+
+    df = df.sort_values("strike").reset_index(drop=True)
     return spot, df
 
 
@@ -155,7 +183,7 @@ def _pdf(x: float) -> float:
 
 
 def compute(df: pd.DataFrame, spot: float) -> pd.DataFrame:
-    """Réplica exata das fórmulas W:AK da planilha."""
+    """Réplica das fórmulas W:AK da planilha."""
     out = df.copy()
     out["gex_call"] = out["call_gamma"] * out["call_oi"] * out["call_volume"] * 100 * spot ** 2 * 0.01
     out["gex_put"] = out["put_gamma"] * out["put_oi"] * out["put_volume"] * 100 * spot ** 2 * 0.01
@@ -182,23 +210,17 @@ def compute(df: pd.DataFrame, spot: float) -> pd.DataFrame:
 
 
 def summary(res: pd.DataFrame, spot: float) -> dict:
-    """Cartões iguais aos da planilha (mesmos intervalos das fórmulas)."""
-    # NET DEX = SUM(AB4:AB199)+SUM(AC4:AC199); NET VEX = SUM(AK4:AK199)
-    head = res.iloc[:196]
-    net_dex = float(head["dex_call"].sum() + head["dex_put"].sum())
-    net_vex = float(head["vex"].sum())
-    # CALL/PUT WALL: INDEX(L5:L250, MATCH(MAX/MIN(Y4:Y250), Y4:Y250, 0))
-    gex_range = res["gex"].iloc[:247]
-    strikes = res["strike"].tolist()
-
-    def wall(idx):
-        pos = idx + 1  # L5 começa uma linha depois de Y4, como na planilha
-        return float(strikes[pos]) if pos < len(strikes) else float(strikes[idx])
-
-    call_wall = wall(int(np.argmax(gex_range.values)))
-    put_wall = wall(int(np.argmin(gex_range.values)))
-    return {"spot": spot, "call_wall": call_wall, "put_wall": put_wall,
-            "net_dex": net_dex, "net_vex": net_vex, "net_gex": float(res["gex"].sum())}
+    """Cartões de resumo. Call/Put Wall = strike do maior/menor GEX líquido."""
+    gex = res["gex"].to_numpy()
+    strikes = res["strike"].to_numpy()
+    return {
+        "spot": spot,
+        "call_wall": float(strikes[int(np.argmax(gex))]),
+        "put_wall": float(strikes[int(np.argmin(gex))]),
+        "net_dex": float(res["dex"].sum()),
+        "net_vex": float(res["vex"].sum()),
+        "net_gex": float(res["gex"].sum()),
+    }
 
 
 def bar_chart(res: pd.DataFrame, col: str, title: str, spot: float,
@@ -244,15 +266,22 @@ def main() -> None:
                                   type=["csv", "xlsx", "xls", "txt"], key="upload")
         enviado = st.form_submit_button("Calcular GEX / DEX / Vanna")
     if enviado:
-        if up is not None:
-            rows = parse_upload(up.name, up.getvalue())
-        elif text.strip():
-            rows = parse_text(text)
+        try:
+            if up is not None:
+                rows = parse_upload(up.name, up.getvalue())
+            elif text.strip():
+                rows = parse_text(text)
+        except Exception as exc:  # leitura de arquivo inválido
+            st.error(f"Erro ao ler os dados: {exc}")
+            rows = None
 
     if st.button("Usar dados de exemplo", key="exemplo"):
         example = Path(__file__).with_name("dados_exemplo.csv")
-        rows = parse_text(example.read_text(encoding="utf-8"))
-        st.session_state["rows"] = rows
+        if example.exists():
+            rows = parse_text(example.read_text(encoding="utf-8"))
+            st.session_state["rows"] = rows
+        else:
+            st.error("Arquivo dados_exemplo.csv não encontrado ao lado do script.")
     elif rows is not None:
         st.session_state["rows"] = rows
     rows = st.session_state.get("rows")
@@ -267,8 +296,16 @@ def main() -> None:
         st.error(str(exc))
         return
 
+    if df["strike"].duplicated().any():
+        st.warning("Há strikes repetidos (provavelmente mais de um vencimento nos dados). "
+                   "Os cálculos tratam cada linha separadamente; os gráficos de barras "
+                   "ficarão sobrepostos por strike.")
+
+    # A chave inclui o spot lido do arquivo: sem isso o widget mantinha o valor
+    # do primeiro upload e ignorava o spot dos dados novos.
+    spot_default = float(spot) if np.isfinite(spot) else 0.0
     spot = st.number_input("Spot do QQQ (B2 da planilha)", min_value=0.0,
-                           value=float(spot) if np.isfinite(spot) else 0.0, step=0.01, key="spot")
+                           value=spot_default, step=0.01, key=f"spot_{spot_default:.4f}")
     if spot <= 0:
         st.warning("Informe o spot do QQQ para calcular GEX/DEX/Vanna.")
         return
